@@ -15,6 +15,7 @@ class RepoOut(BaseModel):
     name: str
     status: str
     error_message: str | None = None
+    task_id: str | None = None
     default_branch: str | None = None
     total_commits: int
     created_at: datetime

@@ -1,12 +1,12 @@
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.models import Repo, RepoStatus
 from app.schemas import RepoCreate, RepoOut
-from app.ingest.pipeline import run_ingest
+from app.tasks import ingest_repo_task
 
 router = APIRouter(prefix="/repos", tags=["repos"])
 
@@ -17,7 +17,7 @@ def _name_from_url(url: str) -> str:
 
 
 @router.post("", response_model=RepoOut, status_code=202)
-def create_repo(payload: RepoCreate, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+def create_repo(payload: RepoCreate, db: Session = Depends(get_db)):
     existing = db.query(Repo).filter(Repo.url == payload.url).one_or_none()
     if existing is not None:
         if existing.status in (RepoStatus.pending, RepoStatus.cloning, RepoStatus.parsing, RepoStatus.aggregating):
@@ -26,14 +26,18 @@ def create_repo(payload: RepoCreate, background_tasks: BackgroundTasks, db: Sess
         existing.status = RepoStatus.pending
         existing.error_message = None
         db.commit()
-        background_tasks.add_task(run_ingest, existing.id)
+        result = ingest_repo_task.delay(existing.id)
+        existing.task_id = result.id
+        db.commit()
         return existing
 
     repo = Repo(url=payload.url, name=_name_from_url(payload.url), status=RepoStatus.pending)
     db.add(repo)
     db.commit()
     db.refresh(repo)
-    background_tasks.add_task(run_ingest, repo.id)
+    result = ingest_repo_task.delay(repo.id)
+    repo.task_id = result.id
+    db.commit()
     return repo
 
 

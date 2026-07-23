@@ -43,6 +43,7 @@ class Repo(Base):
     name = Column(String, nullable=False)
     status = Column(Enum(RepoStatus), nullable=False, default=RepoStatus.pending)
     error_message = Column(Text, nullable=True)
+    task_id = Column(String, nullable=True)  # Celery task id for the current/last ingest run
     default_branch = Column(String, nullable=True)
     total_commits = Column(Integer, nullable=False, default=0)
     created_at = Column(DateTime(timezone=True), server_default="now()")

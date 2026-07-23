@@ -14,16 +14,19 @@ commits as a graph and answering neighborhood/correlation queries over it
 ## Architecture
 
 ```
-git URL --> clone/fetch --> git log --numstat --> parse --> Postgres
-                                                                |
-                                                     precomputed co-change pairs
-                                                                |
-                                              FastAPI read endpoints (churn / cochange / ownership)
+POST /repos --> Celery task queued (Redis broker) --> worker process picks it up
+                                                              |
+                                     clone/fetch --> git log --numstat --> parse --> Postgres
+                                                                                        |
+                                                                     precomputed co-change pairs
+                                                                                        |
+                                                      FastAPI read endpoints (churn / cochange / ownership)
 ```
 
 - `app/ingest/clone.py` — clones (or fetches, if already cloned) a repo to local disk.
 - `app/ingest/parser.py` — streams `git log --no-merges --numstat` and yields structured commits.
-- `app/ingest/pipeline.py` — orchestrates clone → parse → bulk insert → aggregate, updating `repos.status` as it goes so ingest can run as a background task.
+- `app/ingest/pipeline.py` — orchestrates clone → parse → bulk insert → aggregate, updating `repos.status` as it goes.
+- `app/tasks.py` / `app/celery_app.py` — the Celery task that runs the pipeline, and its broker/backend config. The API process only enqueues; a separate worker process does the actual clone/parse/load, so a slow ingest can't block request handling and can be scaled out independently.
 - `app/models.py` — the relational schema (see below).
 - `app/services/*.py` — the actual analytics queries, in raw SQL for the heavy ones.
 - `app/routers/*.py` — thin FastAPI endpoints over the services.
@@ -92,10 +95,14 @@ detects a drift event — the file's de facto owner changed.
 ## Running it
 
 ```bash
-docker compose up -d          # starts Postgres on localhost:5432
+docker compose up -d          # starts Postgres (5432) and Redis (6379)
 pip install -r requirements.txt
-uvicorn app.main:app --reload
+uvicorn app.main:app --reload             # terminal 1: API
+celery -A app.tasks worker --loglevel=info  # terminal 2: ingest worker
 ```
+
+The API only enqueues ingest jobs — nothing will actually get cloned/parsed
+until the worker process is also running.
 
 Then:
 
@@ -141,10 +148,15 @@ with `error_message` set).
   (e.g. squash-free PR merges) will show less churn than actually occurred;
   worth revisiting with `--first-parent` semantics if that matters for a
   given repo.
-- **Ingest is synchronous-per-request-thread** via FastAPI `BackgroundTasks`,
-  which is fine for a portfolio demo but wouldn't survive a process
-  restart mid-ingest. A real deployment would move this to a task queue
-  (Celery/RQ/arq) with persisted job state.
+- **Ingest is not idempotent against a partial prior run.** Re-running
+  ingest for a repo that already has some commits stored will hit the
+  `(repo_id, sha)` unique constraint on the commits already loaded.
+  This is why the Celery task (`app/tasks.py`) does **not** use automatic
+  retries — a retry would replay the same failing insert. Fixing this
+  properly means switching the bulk insert to `INSERT ... ON CONFLICT DO
+  NOTHING` (or checking existing shas before insert) so ingest can resume
+  or re-run safely; that's the natural next piece of work before enabling
+  retries or supporting "re-ingest to pick up new commits" for real.
 - **No auth** — this is a read-mostly analytics API with no multi-tenant
   concerns yet; would need API keys / rate limiting before being exposed
   publicly.
