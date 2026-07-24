@@ -24,8 +24,8 @@ def top_churn(db: Session, repo_id: int, limit: int = 20, since=None, until=None
         JOIN commits c ON c.id = cf.commit_id
         JOIN file_paths fp ON fp.id = cf.file_id
         WHERE c.repo_id = :repo_id
-          AND (:since IS NULL OR c.committed_at >= :since)
-          AND (:until IS NULL OR c.committed_at <= :until)
+          AND (CAST(:since AS timestamptz) IS NULL OR c.committed_at >= CAST(:since AS timestamptz))
+          AND (CAST(:until AS timestamptz) IS NULL OR c.committed_at <= CAST(:until AS timestamptz))
         GROUP BY fp.id, fp.path
         ORDER BY total_churn DESC
         LIMIT :limit

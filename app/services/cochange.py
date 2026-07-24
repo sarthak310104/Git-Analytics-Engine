@@ -87,13 +87,16 @@ def top_cochanges_for_file(
     sql = text(
         """
         SELECT
+            fp.path AS other_file_path,
             CASE WHEN file_a_id = :file_id THEN file_b_id ELSE file_a_id END AS other_file_id,
             pair_count,
             support,
             CASE WHEN file_a_id = :file_id THEN confidence_a_to_b ELSE confidence_b_to_a END AS confidence,
             lift
-        FROM cochange_pairs
-        WHERE repo_id = :repo_id AND (file_a_id = :file_id OR file_b_id = :file_id)
+        FROM cochange_pairs cp
+        JOIN file_paths fp
+          ON fp.id = CASE WHEN cp.file_a_id = :file_id THEN cp.file_b_id ELSE cp.file_a_id END
+        WHERE cp.repo_id = :repo_id AND (cp.file_a_id = :file_id OR cp.file_b_id = :file_id)
           AND support >= :min_support
         ORDER BY lift DESC, pair_count DESC
         LIMIT :limit
