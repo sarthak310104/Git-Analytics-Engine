@@ -5,9 +5,14 @@ from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.routers._common import get_ready_repo, resolve_file_id
+from app.security import enforce_rate_limit, require_api_key
 from app.services import churn as churn_service
 
-router = APIRouter(prefix="/repos/{repo_id}/churn", tags=["churn"])
+router = APIRouter(
+    prefix="/repos/{repo_id}/churn",
+    tags=["churn"],
+    dependencies=[Depends(require_api_key), Depends(enforce_rate_limit)],
+)
 
 
 @router.get("/top")

@@ -17,9 +17,25 @@ let state = { repoId: null, churn: [], selectedPath: null, pollHandle: null };
 
 const el = (id) => document.getElementById(id);
 
+const API_KEY_STORAGE = 'git-analytics-api-key';
+el('api-key').value = localStorage.getItem(API_KEY_STORAGE) || '';
+el('api-key').addEventListener('change', (e) => {
+  localStorage.setItem(API_KEY_STORAGE, e.target.value.trim());
+});
+
+function authHeaders() {
+  const key = el('api-key').value.trim();
+  return key ? { 'X-API-Key': key } : {};
+}
+
 async function api(path) {
-  const res = await fetch(path);
-  if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
+  const res = await fetch(path, { headers: authHeaders() });
+  if (!res.ok) {
+    if (res.status === 401) {
+      setStatus('401 — this backend requires an API key, enter one above', 'failed');
+    }
+    throw new Error(`${res.status} ${await res.text()}`);
+  }
   return res.json();
 }
 
@@ -44,7 +60,7 @@ el('ingest-btn').addEventListener('click', async () => {
   try {
     const repo = await fetch('/repos', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
       body: JSON.stringify({ url }),
     }).then(r => r.json());
     await loadRepoList();

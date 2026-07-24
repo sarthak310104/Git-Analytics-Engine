@@ -14,13 +14,13 @@ commits as a graph and answering neighborhood/correlation queries over it
 ## Architecture
 
 ```
+frontend/ (static, served at /ui) --> fetches --> FastAPI read endpoints
+                                                          ^
 POST /repos --> Celery task queued (Redis broker) --> worker process picks it up
                                                               |
                                      clone/fetch --> git log --numstat --> parse --> Postgres
                                                                                         |
                                                                      precomputed co-change pairs
-                                                                                        |
-                                                      FastAPI read endpoints (churn / cochange / ownership)
 ```
 
 - `app/ingest/clone.py` — clones (or fetches, if already cloned) a repo to local disk.
@@ -30,6 +30,8 @@ POST /repos --> Celery task queued (Redis broker) --> worker process picks it up
 - `app/models.py` — the relational schema (see below).
 - `app/services/*.py` — the actual analytics queries, in raw SQL for the heavy ones.
 - `app/routers/*.py` — thin FastAPI endpoints over the services.
+- `app/security.py` — API key auth + Redis-backed rate limiting (see "Auth & rate limiting" below).
+- `frontend/` — a static page (no build step) served directly off the FastAPI app at `/ui`: repo ingest + status polling, a churn bar chart, a D3 force-directed co-change graph, an ownership-drift "strata" strip, and a bus-factor table.
 
 ## Data model
 
@@ -104,7 +106,9 @@ celery -A app.tasks worker --loglevel=info  # terminal 2: ingest worker
 The API only enqueues ingest jobs — nothing will actually get cloned/parsed
 until the worker process is also running.
 
-Then:
+Open **`http://localhost:8000/ui/`** for the frontend (repo ingest, churn
+chart, co-change graph, ownership drift, bus-factor table) — or drive it
+directly:
 
 ```bash
 curl -X POST localhost:8000/repos -d '{"url": "https://github.com/psf/requests"}' -H 'Content-Type: application/json'
@@ -118,7 +122,7 @@ curl "localhost:8000/repos/1/ownership/drift?path=requests/models.py"
 curl "localhost:8000/repos/1/ownership/bus-factor?threshold=0.8"
 ```
 
-Ingest runs as a FastAPI background task; poll `GET /repos/{id}` for status
+Ingest runs as a Celery task; poll `GET /repos/{id}` for status
 (`pending` → `cloning` → `parsing` → `aggregating` → `ready`, or `failed`
 with `error_message` set).
 
@@ -135,6 +139,37 @@ with `error_message` set).
 | `GET /repos/{id}/ownership/drift?path=` | Dominant author per time bucket |
 | `GET /repos/{id}/ownership/bus-factor` | Files with a single dominant owner (`threshold`, `min_commits`) |
 
+## Auth & rate limiting
+
+Both are real, both are **off by default** — this is a portfolio/demo
+project and the default should work with zero setup, but the mechanism
+underneath isn't a stub.
+
+- **API key auth** (`app/security.py:require_api_key`): set `API_KEYS`
+  (comma-separated) and every request to `/repos*` needs a matching
+  `X-API-Key` header, or it's a `401`. Leave `API_KEYS` unset and auth is
+  fully off — no header required. The frontend has an optional "API key"
+  field (persisted in `localStorage`) that sends this header when filled in.
+- **Rate limiting** (`app/security.py:enforce_rate_limit`): a fixed-window
+  counter — requests per identity (API key if set, else client IP) per
+  rolling minute, default 60, configurable via `RATE_LIMIT_PER_MINUTE`.
+  Backed by the **same Redis instance already running for Celery** — no new
+  infra to stand up. Deliberately **fails open**: if Redis is unreachable,
+  the limiter logs a warning and lets the request through rather than
+  taking the API down over an infra hiccup on a protective-but-not-critical
+  path. Auth (`require_api_key`) is the actual security boundary and fails
+  closed; rate limiting is not.
+
+```bash
+API_KEYS=dev-key-123 RATE_LIMIT_PER_MINUTE=30 uvicorn app.main:app --reload
+curl localhost:8000/repos -H "X-API-Key: dev-key-123"
+```
+
+What this intentionally does **not** do: per-user accounts, key issuance/
+rotation, or scoped permissions. It's a single shared-secret gate plus a
+global rate limit — enough to stop casual abuse of a publicly-exposed demo,
+not a real multi-tenant auth system.
+
 ## Known limitations / future work
 
 - **Rename lineage**: a rename is resolved to its new path at ingest time
@@ -142,12 +177,26 @@ with `error_message` set).
   aren't currently linked to the file's post-rename identity. Proper
   lineage would need a `file_identity` table tracking rename chains — noted
   as the natural next feature rather than solved here.
-- **Merge commits are excluded** from churn/co-change (`--no-merges`):
-  their numstat diff conflates two lines of history into one changeset,
-  which would distort both signals. This means a merge-heavy workflow
-  (e.g. squash-free PR merges) will show less churn than actually occurred;
-  worth revisiting with `--first-parent` semantics if that matters for a
-  given repo.
+- **Merge commits are excluded** from churn/co-change (`--no-merges`), and this
+  was investigated rather than left as a guess. The tempting fix is a
+  combined/dense diff (`--cc --numstat`, or `--diff-merges=first-parent`) so
+  merges contribute their own numstat line instead of nothing. Tested against
+  a real merge conflict and rejected: `--cc`'s **patch text** correctly omits
+  files that were untouched by the merge (inherited cleanly from one parent),
+  but `--cc --numstat`'s line counts do **not** apply that same
+  de-duplication — every mode that diffs a merge against its first parent
+  (`-c`, `-m`, `--diff-merges=first-parent`) reports the *entire* cumulative
+  diff the branch introduced, not just the merge's own edits. Since we also
+  walk each feature-branch commit individually in the same traversal, adding
+  any of these would double-count every file the branch touched. The only
+  clean alternative — `--first-parent` for *traversal*, not just diff display
+  — avoids that, but attributes the whole branch's work to whoever performed
+  the merge (often not the actual authors on a GitHub PR workflow), which
+  would corrupt ownership specifically. Net result: excluding merge commits
+  entirely is the least-wrong option, not a placeholder. The real, narrow gap
+  is manual conflict-resolution edits made at merge time — genuinely new
+  content that exists nowhere else — which would need real unified-diff
+  parsing (not numstat) to isolate correctly; not attempted here.
 - **Ingest is not idempotent against a partial prior run.** Re-running
   ingest for a repo that already has some commits stored will hit the
   `(repo_id, sha)` unique constraint on the commits already loaded.
@@ -157,6 +206,13 @@ with `error_message` set).
   NOTHING` (or checking existing shas before insert) so ingest can resume
   or re-run safely; that's the natural next piece of work before enabling
   retries or supporting "re-ingest to pick up new commits" for real.
-- **No auth** — this is a read-mostly analytics API with no multi-tenant
-  concerns yet; would need API keys / rate limiting before being exposed
-  publicly.
+- **A repo stuck in `pending` can't be re-enqueued.** Found this during
+  real testing: a Celery message can get "stuck" (e.g. a worker crashed
+  after receiving but before acking a task — see `task_acks_late` in
+  `celery_app.py`) and `POST /repos` treats `pending` as "already in
+  progress," so it just returns the existing row instead of retrying. The
+  only way out today is manually flipping the row to `failed` in Postgres.
+  A real fix needs either a staleness check (pending for longer than N
+  minutes = safe to re-enqueue) or, better, the idempotent-ingest fix above
+  — once re-running ingest is safe regardless of prior state, this
+  special-casing on status can mostly go away.

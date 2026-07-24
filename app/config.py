@@ -21,5 +21,16 @@ class Settings:
     celery_broker_url: str = os.getenv("CELERY_BROKER_URL", "redis://localhost:6379/0")
     celery_result_backend: str = os.getenv("CELERY_RESULT_BACKEND", "redis://localhost:6379/0")
 
+    # Comma-separated API keys. Empty (the default) means auth is OFF --
+    # every request is allowed, no header required. This keeps local dev
+    # and the demo frontend frictionless. Set API_KEYS to turn it on.
+    api_keys: frozenset[str] = frozenset(
+        k.strip() for k in os.getenv("API_KEYS", "").split(",") if k.strip()
+    )
+
+    # Requests per key (or per client IP, if auth is off) per rolling minute.
+    # Only enforced when redis is reachable; see app/security.py.
+    rate_limit_per_minute: int = int(os.getenv("RATE_LIMIT_PER_MINUTE", "60"))
+
 
 settings = Settings()

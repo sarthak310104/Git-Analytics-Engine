@@ -6,9 +6,14 @@ from sqlalchemy.orm import Session
 from app.db import get_db
 from app.models import Repo, RepoStatus
 from app.schemas import RepoCreate, RepoOut
+from app.security import enforce_rate_limit, require_api_key
 from app.tasks import ingest_repo_task
 
-router = APIRouter(prefix="/repos", tags=["repos"])
+router = APIRouter(
+    prefix="/repos",
+    tags=["repos"],
+    dependencies=[Depends(require_api_key), Depends(enforce_rate_limit)],
+)
 
 
 def _name_from_url(url: str) -> str:
