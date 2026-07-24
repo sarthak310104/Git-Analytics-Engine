@@ -1,0 +1,236 @@
+:root {
+  --bg: #12141A;
+  --surface: #181B23;
+  --surface-2: #1F232E;
+  --border: #2C303C;
+  --text: #E8E6DF;
+  --text-dim: #8D93A3;
+  --text-faint: #5C6270;
+  --churn: #C9622D;
+  --churn-soft: #C9622D33;
+  --cochange: #5B8C7B;
+  --cochange-soft: #5B8C7B33;
+  --author-1: #C9A227;
+  --author-2: #C9622D;
+  --author-3: #5B8C7B;
+  --author-4: #5C7A99;
+  --author-5: #8A5A83;
+  --author-6: #A9633F;
+  --font-display: 'Spectral', Georgia, serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+  --font-ui: 'IBM Plex Sans', system-ui, sans-serif;
+  --radius: 3px;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-ui);
+  line-height: 1.5;
+}
+
+::selection { background: var(--churn-soft); }
+
+a { color: var(--cochange); }
+
+.wrap {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 48px 28px 96px;
+}
+
+header.masthead {
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 28px;
+  margin-bottom: 36px;
+}
+
+header.masthead .eyebrow {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--churn);
+  margin-bottom: 10px;
+}
+
+header.masthead h1 {
+  font-family: var(--font-display);
+  font-weight: 500;
+  font-size: 40px;
+  margin: 0 0 8px;
+  letter-spacing: -0.01em;
+}
+
+header.masthead p.sub {
+  color: var(--text-dim);
+  max-width: 60ch;
+  margin: 0;
+  font-size: 15px;
+}
+
+.control-row {
+  display: flex;
+  gap: 10px;
+  margin-top: 24px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+input[type="text"], select {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  padding: 9px 12px;
+  border-radius: var(--radius);
+  min-width: 260px;
+}
+
+input[type="text"]::placeholder { color: var(--text-faint); }
+
+button {
+  background: var(--churn);
+  color: #171009;
+  border: none;
+  font-family: var(--font-ui);
+  font-weight: 600;
+  font-size: 13px;
+  padding: 10px 18px;
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+button:hover { filter: brightness(1.08); }
+button:disabled { opacity: 0.4; cursor: default; }
+
+button.ghost {
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--text-dim);
+  font-weight: 500;
+}
+
+#status-line {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-dim);
+  margin-top: 10px;
+  min-height: 16px;
+}
+#status-line .dot {
+  display: inline-block;
+  width: 6px; height: 6px;
+  border-radius: 50%;
+  background: var(--churn);
+  margin-right: 7px;
+  animation: pulse 1.4s ease-in-out infinite;
+}
+@keyframes pulse { 0%,100% { opacity: 0.3 } 50% { opacity: 1 } }
+#status-line.ready .dot { animation: none; background: var(--cochange); }
+#status-line.failed .dot { animation: none; background: #B0483E; }
+
+section.panel {
+  margin-top: 44px;
+}
+
+section.panel h2 {
+  font-family: var(--font-display);
+  font-weight: 500;
+  font-size: 20px;
+  margin: 0 0 4px;
+}
+section.panel p.hint {
+  color: var(--text-faint);
+  font-size: 13px;
+  margin: 0 0 18px;
+}
+
+.empty-state {
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+  padding: 32px;
+  color: var(--text-faint);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  text-align: center;
+}
+
+/* Churn bars */
+.churn-row { margin-bottom: 10px; cursor: pointer; }
+.churn-row .meta {
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-dim);
+  margin-bottom: 3px;
+}
+.churn-row .path { color: var(--text); }
+.churn-row .path.selected { color: var(--churn); }
+.churn-bar-track {
+  height: 8px;
+  background: var(--surface-2);
+  border-radius: 2px;
+  overflow: hidden;
+  display: flex;
+}
+.churn-bar-add { background: var(--churn); height: 100%; }
+.churn-bar-del { background: var(--churn-soft); height: 100%; }
+
+/* File select for graph/drift */
+.file-context {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--churn);
+  margin-bottom: 16px;
+}
+
+/* Co-change graph */
+#graph-container { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
+.node-label { font-family: var(--font-mono); font-size: 10px; fill: var(--text-dim); pointer-events: none; }
+.node-label.center { fill: var(--text); font-size: 11px; }
+.graph-edge { stroke: var(--cochange); fill: none; }
+
+/* Ownership strata */
+.strata-strip { display: flex; height: 46px; border-radius: 2px; overflow: hidden; border: 1px solid var(--border); }
+.strata-seg { position: relative; }
+.strata-seg .tip {
+  display: none;
+  position: absolute; bottom: 100%; left: 50%; transform: translateX(-50%);
+  background: var(--surface-2); border: 1px solid var(--border);
+  padding: 6px 9px; border-radius: var(--radius); white-space: nowrap;
+  font-family: var(--font-mono); font-size: 11px; z-index: 5; margin-bottom: 6px;
+}
+.strata-seg:hover .tip { display: block; }
+.strata-legend { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 12px; font-family: var(--font-mono); font-size: 12px; color: var(--text-dim); }
+.strata-legend .swatch { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 6px; vertical-align: middle; }
+
+/* Bus factor table */
+.threshold-row { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; font-family: var(--font-mono); font-size: 12px; color: var(--text-dim); }
+input[type="range"] { accent-color: var(--churn); width: 160px; }
+table.bus { width: 100%; border-collapse: collapse; font-size: 13px; }
+table.bus th {
+  text-align: left; font-family: var(--font-mono); font-size: 11px; text-transform: uppercase;
+  letter-spacing: 0.06em; color: var(--text-faint); font-weight: 500;
+  padding: 8px 10px; border-bottom: 1px solid var(--border);
+}
+table.bus td { padding: 8px 10px; border-bottom: 1px solid var(--surface-2); font-family: var(--font-mono); font-size: 12px; }
+table.bus td.path { font-family: var(--font-mono); color: var(--text); }
+table.bus tr:hover td { background: var(--surface); cursor: pointer; }
+.share-pill {
+  display: inline-block; padding: 2px 7px; border-radius: 10px;
+  background: var(--churn-soft); color: var(--churn); font-size: 11px;
+}
+
+footer {
+  margin-top: 64px;
+  padding-top: 20px;
+  border-top: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-faint);
+}
