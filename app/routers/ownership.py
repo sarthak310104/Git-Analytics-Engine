@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from app.db import get_db
-from app.routers._common import get_ready_repo, resolve_file_id
+from app.routers._common import get_ready_repo, resolve_identity_id
 from app.security import enforce_rate_limit, require_api_key
 from app.services import ownership as ownership_service
 
@@ -16,8 +16,8 @@ router = APIRouter(
 @router.get("")
 def ownership(repo_id: int, path: str, db: Session = Depends(get_db)):
     get_ready_repo(db, repo_id)
-    file_id = resolve_file_id(db, repo_id, path)
-    return ownership_service.file_ownership(db, repo_id, file_id)
+    identity_id = resolve_identity_id(db, repo_id, path)
+    return ownership_service.file_ownership(db, repo_id, identity_id)
 
 
 @router.get("/drift")
@@ -28,8 +28,8 @@ def drift(
     db: Session = Depends(get_db),
 ):
     get_ready_repo(db, repo_id)
-    file_id = resolve_file_id(db, repo_id, path)
-    return ownership_service.ownership_drift(db, repo_id, file_id, bucket=bucket)
+    identity_id = resolve_identity_id(db, repo_id, path)
+    return ownership_service.ownership_drift(db, repo_id, identity_id, bucket=bucket)
 
 
 @router.get("/bus-factor")

@@ -25,9 +25,18 @@ def _name_from_url(url: str) -> str:
 def create_repo(payload: RepoCreate, db: Session = Depends(get_db)):
     existing = db.query(Repo).filter(Repo.url == payload.url).one_or_none()
     if existing is not None:
-        if existing.status in (RepoStatus.pending, RepoStatus.cloning, RepoStatus.parsing, RepoStatus.aggregating):
+        # Only skip re-enqueueing if a worker is genuinely active on this
+        # repo right now. "pending" is NOT included here on purpose: it can
+        # mean "about to start" (fine either way, a second message is a
+        # harmless idempotent no-op) or "stuck forever" (a Celery message
+        # that was received but never acked before its worker died --
+        # task_acks_late in celery_app.py makes this possible). Before
+        # ingest was idempotent, re-enqueuing a stuck-pending repo risked
+        # a duplicate-insert crash, so this used to block it; now a repeat
+        # run just resumes safely, so there's no reason to leave it stuck.
+        if existing.status in (RepoStatus.cloning, RepoStatus.parsing, RepoStatus.aggregating):
             return existing
-        # Re-trigger ingest (e.g. to pick up new commits, or retry a failed one).
+        
         existing.status = RepoStatus.pending
         existing.error_message = None
         db.commit()

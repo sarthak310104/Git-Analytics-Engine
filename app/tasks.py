@@ -6,17 +6,21 @@ from app.ingest.pipeline import run_ingest
 logger = logging.getLogger(__name__)
 
 
-@celery_app.task(name="ingest_repo")
-def ingest_repo_task(repo_id: int) -> None:
+@celery_app.task(name="ingest_repo", bind=True, max_retries=3, default_retry_delay=60)
+def ingest_repo_task(self, repo_id: int) -> None:
     """
     Runs the full clone -> parse -> load -> aggregate pipeline for one repo.
 
-    Deliberately NOT configured with automatic retries: run_ingest is not
-    yet idempotent against a partially-completed prior run (re-inserting a
-    commit sha that's already stored hits the (repo_id, sha) unique
-    constraint - see README "Known limitations"). A retry here would just
-    fail the same way. run_ingest already catches its own exceptions and
-    records them on the repo row (status=failed, error_message set), so a
-    human/UI can decide whether to re-trigger via POST /repos.
+    Retries up to 3 times (60s apart) on any failure. This is safe now that
+    the bulk inserts in pipeline.py are idempotent (ON CONFLICT DO NOTHING
+    on both commits and commit_files) -- a retry re-walks the full commit
+    history but silently no-ops everything already stored, so it resumes
+    rather than duplicating or erroring. run_ingest still records the
+    failure on the repo row (status, error_message) on every attempt,
+    including ones that go on to succeed on retry -- that status is
+    transient in that case, the final ready/failed state is what matters.
     """
-    run_ingest(repo_id)
+    try:
+        run_ingest(repo_id)
+    except Exception as exc:
+        raise self.retry(exc=exc)

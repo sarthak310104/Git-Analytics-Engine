@@ -4,6 +4,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Iterator
 
+from app.config import settings
+
 # Distinctive separator unlikely to appear in author names / commit subjects.
 _SEP = "\x1f"
 _COMMIT_MARKER = "@@COMMIT@@"
@@ -21,6 +23,7 @@ class FileChange:
     additions: int  # -1 for binary files (git reports "-")
     deletions: int
     change_type: str  # "A" | "M" | "D" | "R"
+    old_path: str | None = None  # set only for renames -- see resolve_rename_paths
 
 
 @dataclass
@@ -33,19 +36,27 @@ class ParsedCommit:
     files: list[FileChange] = field(default_factory=list)
 
 
-def resolve_rename(raw_path: str) -> str:
+def resolve_rename_paths(raw_path: str) -> tuple[str | None, str]:
     """
-    Given a numstat path field, return the resulting (new) path.
-    Handles both the compressed '{old => new}' form and the plain
-    'old/path => new/path' form. Non-rename paths pass through unchanged.
+    Given a numstat path field, return (old_path, new_path). old_path is
+    None for a non-rename path (new_path == raw_path unchanged). Handles
+    both the compressed '{old => new}' form and the plain
+    'old/path => new/path' form.
+
+    Capturing old_path (not just resolving to new_path) is what makes
+    rename-lineage tracking possible: pipeline.py uses it to link the old
+    and new FilePath rows to the same FileIdentity.
     """
     m = _RENAME_ARROW_RE.search(raw_path)
     if m:
-        return (raw_path[: m.start()] + m.group("new") + raw_path[m.end() :]).replace("//", "/")
+        prefix, suffix = raw_path[: m.start()], raw_path[m.end() :]
+        old_path = (prefix + m.group("old") + suffix).replace("//", "/")
+        new_path = (prefix + m.group("new") + suffix).replace("//", "/")
+        return old_path, new_path
     m = _PLAIN_RENAME_RE.match(raw_path)
     if m:
-        return m.group("new").strip()
-    return raw_path
+        return m.group("old").strip(), m.group("new").strip()
+    return None, raw_path
 
 
 def _change_type_for(additions: int, deletions: int, is_rename: bool) -> str:
@@ -64,10 +75,27 @@ def iter_commits(repo_dir: str, branch: str) -> Iterator[ParsedCommit]:
     (--no-merges): a merge's numstat diff conflates two lines of history
     into one changeset, which would distort churn and co-change counts
     with changes that no single author actually made together.
+
+    -M explicitly enables rename detection. This is NOT a redundant flag:
+    without it, whether a rename shows up as one "old => new" numstat line
+    (which our rename-lineage tracking depends on) or as a plain delete +
+    add on two unrelated-looking paths depends entirely on the ambient
+    `diff.renames` git config default -- which varies by git version and
+    machine, and is NOT guaranteed on. Found this the hard way: rename
+    lineage worked in initial testing (this sandbox's git happened to
+    default it on) but silently failed to link a real rename in a
+    different environment where it defaulted off. -M makes the behavior
+    deterministic instead of environment-dependent.
+
+    The similarity threshold behind -M is separately configurable via
+    settings.rename_similarity_threshold (RENAME_SIMILARITY_THRESHOLD env
+    var) -- see config.py for why this is a real lever but not a
+    guaranteed fix for every rename.
     """
     fmt = f"{_COMMIT_MARKER}{_SEP}%H{_SEP}%an{_SEP}%ae{_SEP}%at{_SEP}%s"
+    rename_flag = "-M" + (f"{settings.rename_similarity_threshold}%" if settings.rename_similarity_threshold else "")
     proc = subprocess.Popen(
-        ["git", "-C", repo_dir, "log", branch, "--no-merges", "--numstat", f"--pretty=format:{fmt}"],
+        ["git", "-C", repo_dir, "log", branch, "--no-merges", rename_flag, "--numstat", f"--pretty=format:{fmt}"],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -103,14 +131,15 @@ def iter_commits(repo_dir: str, branch: str) -> Iterator[ParsedCommit]:
         is_binary = added_raw == "-" or deleted_raw == "-"
         additions = -1 if is_binary else int(added_raw)
         deletions = -1 if is_binary else int(deleted_raw)
-        is_rename = " => " in raw_path
-        path = resolve_rename(raw_path)
+        old_path, path = resolve_rename_paths(raw_path)
+        is_rename = old_path is not None
         current.files.append(
             FileChange(
                 path=path,
                 additions=additions,
                 deletions=deletions,
                 change_type=_change_type_for(max(additions, 0), max(deletions, 0), is_rename),
+                old_path=old_path,
             )
         )
 

@@ -53,12 +53,37 @@ class Repo(Base):
     files = relationship("FilePath", back_populates="repo", cascade="all, delete-orphan")
 
 
+class FileIdentity(Base):
+    """
+    A file's logical identity across renames. FilePath rows are literal path
+    strings that ever existed in the repo; several FilePath rows can share
+    one FileIdentity if a rename chain connects them (old.py -> mid.py ->
+    new.py all point to the same identity). Churn, co-change, and ownership
+    are all computed per identity, not per raw path, so a file's history
+    survives being renamed instead of silently splitting into two unrelated
+    files (see ingest/pipeline.py for how the chain gets built at ingest
+    time, and README "Rename lineage" for the reasoning).
+    """
+
+    __tablename__ = "file_identities"
+
+    id = Column(Integer, primary_key=True)
+    repo_id = Column(Integer, ForeignKey("repos.id", ondelete="CASCADE"), nullable=False)
+    # The most recent known path for this identity -- the display name used
+    # everywhere a query needs "the" path (churn tables, graph node labels).
+    current_path = Column(Text, nullable=False)
+
+    repo = relationship("Repo")
+
+
+Index("ix_file_identities_repo", FileIdentity.repo_id)
+
+
 class FilePath(Base):
     """
-    A logical file identity within a repo, identified by its CURRENT path.
-    Renames are resolved to this path at ingest time (see ingest/parser.py);
-    we do not yet track historical path lineage across renames (documented
-    limitation - see README "Known limitations").
+    A literal path string that existed at some point in the repo's history.
+    Belongs to exactly one FileIdentity, which is what ties it to its
+    pre-/post-rename siblings (see FileIdentity docstring).
     """
 
     __tablename__ = "file_paths"
@@ -66,10 +91,15 @@ class FilePath(Base):
 
     id = Column(Integer, primary_key=True)
     repo_id = Column(Integer, ForeignKey("repos.id", ondelete="CASCADE"), nullable=False)
+    identity_id = Column(Integer, ForeignKey("file_identities.id", ondelete="CASCADE"), nullable=False)
     path = Column(Text, nullable=False)
     is_deleted = Column(Boolean, nullable=False, default=False)
 
     repo = relationship("Repo", back_populates="files")
+    identity = relationship("FileIdentity")
+
+
+Index("ix_file_paths_identity", FilePath.identity_id)
 
 
 class Commit(Base):
@@ -99,6 +129,9 @@ class CommitFile(Base):
     """One row per (commit, file) touched — the edge table everything else derives from."""
 
     __tablename__ = "commit_files"
+    __table_args__ = (
+        UniqueConstraint("commit_id", "file_id", name="uq_commit_file"),
+    )
 
     id = Column(BigInteger, primary_key=True)
     commit_id = Column(BigInteger, ForeignKey("commits.id", ondelete="CASCADE"), nullable=False)
@@ -122,17 +155,21 @@ class CoChangePair(Base):
     Materialized/precomputed co-change edges for a repo, refreshed after each
     ingest (see services/cochange.py). Precomputing avoids re-running the
     O(files^2 per commit) self-join on every API request.
+
+    Keyed by FileIdentity, not FilePath: two files that co-changed before
+    one of them got renamed should still show up as one coupled pair
+    afterward, not silently split across old-path/new-path.
     """
 
     __tablename__ = "cochange_pairs"
     __table_args__ = (
-        UniqueConstraint("repo_id", "file_a_id", "file_b_id", name="uq_repo_pair"),
+        UniqueConstraint("repo_id", "identity_a_id", "identity_b_id", name="uq_repo_pair"),
     )
 
     id = Column(BigInteger, primary_key=True)
     repo_id = Column(Integer, ForeignKey("repos.id", ondelete="CASCADE"), nullable=False)
-    file_a_id = Column(Integer, ForeignKey("file_paths.id", ondelete="CASCADE"), nullable=False)
-    file_b_id = Column(Integer, ForeignKey("file_paths.id", ondelete="CASCADE"), nullable=False)
+    identity_a_id = Column(Integer, ForeignKey("file_identities.id", ondelete="CASCADE"), nullable=False)
+    identity_b_id = Column(Integer, ForeignKey("file_identities.id", ondelete="CASCADE"), nullable=False)
     pair_count = Column(Integer, nullable=False)  # commits touching both A and B
     support = Column(Float, nullable=False)  # pair_count / total_commits
     confidence_a_to_b = Column(Float, nullable=False)  # pair_count / commits touching A
@@ -140,5 +177,5 @@ class CoChangePair(Base):
     lift = Column(Float, nullable=False)  # confidence / P(B) -- >1 means correlated beyond chance
 
 
-Index("ix_cochange_repo_a", CoChangePair.repo_id, CoChangePair.file_a_id)
-Index("ix_cochange_repo_b", CoChangePair.repo_id, CoChangePair.file_b_id)
+Index("ix_cochange_repo_a", CoChangePair.repo_id, CoChangePair.identity_a_id)
+Index("ix_cochange_repo_b", CoChangePair.repo_id, CoChangePair.identity_b_id)

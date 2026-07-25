@@ -32,5 +32,15 @@ class Settings:
     # Only enforced when redis is reachable; see app/security.py.
     rate_limit_per_minute: int = int(os.getenv("RATE_LIMIT_PER_MINUTE", "60"))
 
+    # Git's own rename-detection similarity threshold (the -M flag). Empty
+    # (default) uses git's own default (~50%). A rename bundled with a
+    # heavy content rewrite in the same commit can fall below this and
+    # become undetectable as a rename to git itself -- no code fix can
+    # recover that, since the linkage information simply doesn't exist in
+    # the diff. Lowering this (e.g. "20" for -M20%) is a real lever to try,
+    # but not a guaranteed fix: below some point of actual dissimilarity,
+    # no threshold helps. See README "Rename lineage" for a worked example.
+    rename_similarity_threshold: str = os.getenv("RENAME_SIMILARITY_THRESHOLD", "").strip()
+
 
 settings = Settings()

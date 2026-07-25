@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from app.db import get_db
-from app.routers._common import get_ready_repo, resolve_file_id
+from app.routers._common import get_ready_repo, resolve_identity_id
 from app.security import enforce_rate_limit, require_api_key
 from app.services import churn as churn_service
 
@@ -35,5 +35,5 @@ def churn_timeseries(
     db: Session = Depends(get_db),
 ):
     get_ready_repo(db, repo_id)
-    file_id = resolve_file_id(db, repo_id, path)
-    return churn_service.churn_timeseries(db, repo_id, file_id, bucket=bucket)
+    identity_id = resolve_identity_id(db, repo_id, path)
+    return churn_service.churn_timeseries(db, repo_id, identity_id, bucket=bucket)

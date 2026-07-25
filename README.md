@@ -36,20 +36,27 @@ POST /repos --> Celery task queued (Redis broker) --> worker process picks it up
 ## Data model
 
 ```
-repos (1) --- (N) commits (1) --- (N) commit_files (N) --- (1) file_paths
-                                                                    |
-repos (1) --------------------------------------------- (N) cochange_pairs
+repos (1) --- (N) commits (1) --- (N) commit_files (N) --- (1) file_paths (N) --- (1) file_identities
+                                                                                            |
+repos (1) --------------------------------------------------------------------- (N) cochange_pairs
 ```
 
 `commit_files` is the edge table everything derives from: one row per
 (commit, file) pair touched, with additions/deletions/change_type.
+`file_paths` are literal path strings that ever existed; several can point
+at one `file_identities` row when a rename links them (see "Rename lineage"
+below) -- that identity, not the raw path, is what churn/co-change/
+ownership actually group by.
 `cochange_pairs` is a **materialized** table, recomputed after each ingest,
 so read queries don't re-run the expensive self-join live.
 
 ## The co-change algorithm (the core of the project)
 
 Two files "co-change" if the same commit touches both. Modeled relationally,
-that's a self-join of `commit_files` on `commit_id`:
+that's a self-join of `commit_files` on `commit_id` (simplified here for
+clarity -- the actual query in `services/cochange.py` joins each side up to
+its `file_identities` row first, so a rename doesn't fracture the pairing;
+see "Rename lineage" below):
 
 ```sql
 SELECT a.file_id, b.file_id, count(DISTINCT a.commit_id)
@@ -94,7 +101,71 @@ detects a drift event — the file's de facto owner changed.
 `bus_factor_risk()` is the inverse query: files where one author holds
 ≥ 75% of all commits — a single-point-of-failure list.
 
+## Rename lineage
+
+A rename shouldn't fracture a file's history into two unrelated files.
+`old_name.py` before a rename and `new_name.py` after it should contribute
+to the *same* churn total, the *same* co-change edges, the *same* ownership
+picture -- not two disconnected ones.
+
+Modeled with a `file_identities` table: `file_paths` rows are literal path
+strings that ever existed, and each belongs to exactly one `FileIdentity`.
+A rename links the old and new path to the same identity; every query
+(churn, co-change, ownership) groups by identity, not raw path.
+
+The one non-obvious part is traversal order. `git log` walks **newest
+first**, so by the time we reach a rename commit, we've already seen the
+*new* path (from later history) but not yet the *old* path (which only
+shows up in older commits, still to come). So inheritance runs the
+opposite direction you'd naively guess: the new path's identity (already
+known) gets inherited *by* the old path (seen for the first time right
+here) -- see `get_or_create_file` in `ingest/pipeline.py` for exactly how,
+and the docstring for the reasoning. This also means an identity's
+`current_path` is always correct with zero extra bookkeeping: the first
+time a path is ever seen for a given identity IS the newest one, by
+construction of the traversal order. Tested against a real multi-hop
+rename chain (`A -> B -> C`) to confirm it collapses into one identity, not
+solely reasoned about in the abstract.
+
+**One honest edge case, not solved here**: if a path name is *reused* for
+an unrelated file later (delete `utils.py`, and much later create a
+brand-new, unrelated `utils.py`), the path-keyed lookup would incorrectly
+link them as one identity. This is the same ambiguity git's own rename
+detection has -- there's no stable file ID in git, only heuristics -- and
+disambiguating "same path, different file" in general needs content
+similarity, not just path matching. Out of scope here.
+
+**A second edge case, this one confirmed against real data, not just
+reasoned about**: git's rename detection has a similarity threshold
+(~50% by default) -- if a move is bundled with a heavy content rewrite in
+the *same* commit, git can't tell it's "the same file" at all, and no flag
+recovers that (proved this with a synthetic test: even `-M10%`, an
+aggressive override, didn't detect a rename where the new file's content
+was ~0% similar to the old one -- see the git history for how). This is
+almost certainly what's happening with Flask's own `flask/app.py` ->
+`src/flask/app.py` move: it stays as two disconnected identities in our
+data even with rename lineage fully working, because the move most likely
+bundled real content changes and git itself never recorded a link between
+the two paths -- there's no rename event in the diff for us to find,
+regardless of how the ingest code is written. `RENAME_SIMILARITY_THRESHOLD`
+(env var, passed as `-M<n>%`) is a real lever to try lowering if this
+matters for a specific repo, but isn't guaranteed -- below some point of
+actual dissimilarity, no threshold helps.
+
 ## Running it
+
+> **If you've ingested repos with an older version of this schema**: this
+> version added a table (`file_identities`), a column (`file_paths.identity_id`),
+> and two unique constraints (`commit_files(commit_id, file_id)`,
+> `cochange_pairs(repo_id, identity_a_id, identity_b_id)`). There's no
+> migration tool here yet (see "Known limitations"), and `create_all` only
+> creates *missing* tables -- it won't alter existing ones. Existing local
+> data will hit `column does not exist` errors. Wipe and start clean:
+> ```bash
+> docker compose down -v   # drops the Postgres volume
+> docker compose up -d
+> ```
+> then re-ingest.
 
 ```bash
 docker compose up -d          # starts Postgres (5432) and Redis (6379)
@@ -172,11 +243,6 @@ not a real multi-tenant auth system.
 
 ## Known limitations / future work
 
-- **Rename lineage**: a rename is resolved to its new path at ingest time
-  (`ingest/parser.py:resolve_rename`), so churn/ownership *before* a rename
-  aren't currently linked to the file's post-rename identity. Proper
-  lineage would need a `file_identity` table tracking rename chains — noted
-  as the natural next feature rather than solved here.
 - **Merge commits are excluded** from churn/co-change (`--no-merges`), and this
   was investigated rather than left as a guess. The tempting fix is a
   combined/dense diff (`--cc --numstat`, or `--diff-merges=first-parent`) so
@@ -197,22 +263,9 @@ not a real multi-tenant auth system.
   is manual conflict-resolution edits made at merge time — genuinely new
   content that exists nowhere else — which would need real unified-diff
   parsing (not numstat) to isolate correctly; not attempted here.
-- **Ingest is not idempotent against a partial prior run.** Re-running
-  ingest for a repo that already has some commits stored will hit the
-  `(repo_id, sha)` unique constraint on the commits already loaded.
-  This is why the Celery task (`app/tasks.py`) does **not** use automatic
-  retries — a retry would replay the same failing insert. Fixing this
-  properly means switching the bulk insert to `INSERT ... ON CONFLICT DO
-  NOTHING` (or checking existing shas before insert) so ingest can resume
-  or re-run safely; that's the natural next piece of work before enabling
-  retries or supporting "re-ingest to pick up new commits" for real.
-- **A repo stuck in `pending` can't be re-enqueued.** Found this during
-  real testing: a Celery message can get "stuck" (e.g. a worker crashed
-  after receiving but before acking a task — see `task_acks_late` in
-  `celery_app.py`) and `POST /repos` treats `pending` as "already in
-  progress," so it just returns the existing row instead of retrying. The
-  only way out today is manually flipping the row to `failed` in Postgres.
-  A real fix needs either a staleness check (pending for longer than N
-  minutes = safe to re-enqueue) or, better, the idempotent-ingest fix above
-  — once re-running ingest is safe regardless of prior state, this
-  special-casing on status can mostly go away.
+- **No real migration tool.** Schema changes (like this round's rename-lineage
+  table/column additions) require wiping the dev database and re-ingesting
+  (see the callout in "Running it") instead of an `ALTER TABLE` migration.
+  `Base.metadata.create_all` is fine for a portfolio project's first pass;
+  Alembic is the natural next step before this schema needs to change again
+  without losing data.
